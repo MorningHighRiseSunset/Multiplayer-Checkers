@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>Checkers Game</title>
-  <link rel="stylesheet" href="css/game.css?v=3">
+  <link rel="stylesheet" href="css/game.css?v=4">
   <!-- Vercel Web Analytics -->
   <script>
     window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -29,16 +29,27 @@
 </head>
 <body>
   <h1 class="main-title">Checkers</h1>
-  
-  <div class="main-container">
-    <!-- Evaluation Bar Sidebar (from checkers-nnue) -->
-    <div class="eval-sidebar" id="eval-sidebar">
-      <div class="eval-bar-container" id="eval-bar-ref">
-        <div id="eval-fill" class="eval-fill"></div>
-        <span id="eval-text">0.0</span>
+
+  <!-- Mobile Burger Button -->
+  <button class="burger-btn" id="burger-btn">☰</button>
+
+  <!-- Mobile Menu Overlay -->
+  <div class="mobile-menu-overlay" id="mobile-menu-overlay"></div>
+
+  <!-- Mobile Inline Join Info -->
+  <div class="mobile-inline-join">
+    <h3>Game Info</h3>
+    <div id="join-url-section">
+      <p style="margin-bottom: 8px; color: #ccc;">Send this URL to your opponent:</p>
+      <div id="join-url"></div>
+      <div class="url-buttons">
+        <button id="copy-url-btn">Copy URL</button>
+        <button id="play-ai-btn">Play vs AI</button>
       </div>
     </div>
+  </div>
 
+  <div class="main-container">
     <!-- Left Panel: Game Info -->
     <div class="side-panel left-panel">
       <div class="panel-section">

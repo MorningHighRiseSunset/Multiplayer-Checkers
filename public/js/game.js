@@ -61,6 +61,23 @@ if (playAiBtn) {
   };
 }
 
+// Mobile burger button functionality
+const burgerBtn = document.getElementById('burger-btn');
+const mobileMenu = document.getElementById('mobile-menu');
+const mobileMenuOverlay = document.getElementById('mobile-menu-overlay');
+
+if (burgerBtn && mobileMenu && mobileMenuOverlay) {
+  burgerBtn.onclick = () => {
+    mobileMenu.classList.toggle('open');
+    mobileMenuOverlay.classList.toggle('open');
+  };
+
+  mobileMenuOverlay.onclick = () => {
+    mobileMenu.classList.remove('open');
+    mobileMenuOverlay.classList.remove('open');
+  };
+}
+
 // API URL for Pusher events
 const apiUrl = window.location.origin === 'http://localhost:3000'
   ? 'http://localhost:3001/api/game'
@@ -73,16 +90,13 @@ function startAIMode() {
   console.log('[game.js] Starting AI mode');
   console.log('[game.js] evalSidebar element:', evalSidebar);
   isAIMode = true;
-  aiColor = 'black'; // AI plays as black
-  myColor = 'red'; // Player plays as red and goes first
+  aiColor = 'red'; // AI plays as red
+  myColor = 'black'; // Player plays as black and goes first
   myRole = 'Player 1';
 
-  // Show evaluation bar
+  // Hide evaluation bar
   if (evalSidebar) {
-    evalSidebar.style.display = 'flex';
-    console.log('[game.js] Eval bar shown');
-  } else {
-    console.error('[game.js] evalSidebar not found!');
+    evalSidebar.style.display = 'none';
   }
 
   // Initialize NNUE if not loaded
@@ -98,15 +112,14 @@ function startAIMode() {
   // Initialize the board
   initBoard();
 
-  // Set game state - red goes first
+  // Set game state - black goes first
   gameStarted = true;
   gameEnded = false;
-  currentPlayer = 'red';
+  currentPlayer = 'black';
   isMyTurn = true; // Player goes first
 
   // Update UI
   updateStatus();
-  updateEvalBar();
 
   console.log('[game.js] AI mode started. Player:', myColor, 'AI:', aiColor);
 }
