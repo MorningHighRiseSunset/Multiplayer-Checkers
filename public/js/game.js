@@ -12,25 +12,11 @@ let mySocketId = null;
 let currentRoom = null;
 let channel = null;
 
-// AI mode flag
-let isAIMode = false;
-let aiColor = null;
-let nnueApi = null;
-let nnueLoaded = false;
-const AI_THINK_TIME = 3000; // Max 3 seconds thinking time
-
-// Evaluation bar elements
-const evalSidebar = document.getElementById('eval-sidebar');
-const evalBarRef = document.getElementById('eval-bar-ref');
-const evalFill = document.getElementById('eval-fill');
-const evalText = document.getElementById('eval-text');
-
 console.log('[game.js] Loaded. roomCode:', roomCode);
 
-// --- Join URL and AI button logic ---
+// --- Join URL and game mode controls ---
 const joinUrlDiv = document.getElementById('join-url');
 const copyUrlBtn = document.getElementById('copy-url-btn');
-const playAiBtn = document.getElementById('play-ai-btn');
 
 // Display the join URL
 if (joinUrlDiv) {
@@ -54,12 +40,13 @@ if (copyUrlBtn) {
   };
 }
 
-// Play AI button
-if (playAiBtn) {
-  playAiBtn.onclick = () => {
-    startAIMode();
-  };
-}
+// Play vs AI controls
+const playAiButtons = document.querySelectorAll('#play-ai-btn');
+playAiButtons.forEach((button) => {
+  button.disabled = false;
+  button.textContent = 'Play vs AI';
+  button.onclick = startAiMode;
+});
 
 // Mobile burger button functionality
 const burgerBtn = document.getElementById('burger-btn');
@@ -84,67 +71,6 @@ const apiUrl = window.location.origin === 'http://localhost:3000'
   : '/api/game';
 
 console.log('[game.js] API URL:', apiUrl);
-
-// Start AI mode
-function startAIMode() {
-  console.log('[game.js] Starting AI mode');
-  console.log('[game.js] evalSidebar element:', evalSidebar);
-  isAIMode = true;
-  aiColor = 'red'; // AI plays as red
-  myColor = 'black'; // Player plays as black and goes first
-  myRole = 'Player 1';
-
-  // Hide evaluation bar
-  if (evalSidebar) {
-    evalSidebar.style.display = 'none';
-  }
-
-  // Initialize NNUE if not loaded
-  if (!nnueLoaded && typeof Module !== 'undefined' && Module.cwrap) {
-    initNNUE();
-  }
-
-  // Use minimax if NNUE not available
-  if (!nnueLoaded) {
-    console.log('[game.js] NNUE not available, using minimax AI');
-  }
-
-  // Initialize the board
-  initBoard();
-
-  // Set game state - black goes first
-  gameStarted = true;
-  gameEnded = false;
-  currentPlayer = 'black';
-  isMyTurn = true; // Player goes first
-
-  // Update UI
-  updateStatus();
-
-  console.log('[game.js] AI mode started. Player:', myColor, 'AI:', aiColor);
-}
-
-// Initialize NNUE engine (not currently used, kept for future integration)
-function initNNUE() {
-  console.log('[game.js] NNUE integration not used, using minimax AI');
-  nnueLoaded = false;
-}
-
-// Update evaluation bar (from checkers-nnue style)
-function updateEvalBar() {
-  if (!isAIMode) return;
-
-  // Use minimax evaluation function
-  const score = evaluateBoard(board, myColor);
-  const displayScore = (score / 100).toFixed(1);
-  evalText.textContent = (score > 0 ? "+" : "") + displayScore;
-
-  // Calculate fill percentage for vertical bar (Light/Red advantage)
-  const redScore = (myColor === 'red') ? score : -score;
-  let whitePercent = 50 + (redScore / 600) * 100;
-  whitePercent = Math.max(5, Math.min(95, whitePercent));
-  evalFill.style.height = `${whitePercent}%`;
-}
 
 // --- Room Logic ---
 // Generate random room code
@@ -284,6 +210,7 @@ function initializeRoom() {
 
 // Handle start game
 function handleStartGame({ colorAssignments, firstTurn, board: serverBoard, moveHistory: serverHistory, roles, lastMove: serverLastMove }) {
+  if (aiMode) return;
   console.log('[game.js] handleStartGame:', { colorAssignments, firstTurn, roles });
 
   // Assign my color from server
@@ -322,6 +249,7 @@ function handleStartGame({ colorAssignments, firstTurn, board: serverBoard, move
 
 // Handle sync board
 function handleSyncBoard({ board: serverBoard, currentPlayer: serverCurrent, moveHistory: serverHistory, lastMove: serverLastMove, color, role, from, to, move }) {
+  if (aiMode) return;
   console.log('[game.js] handleSyncBoard event received:', { from, to, move, serverCurrent });
 
   // Use server board as source of truth
@@ -407,6 +335,13 @@ let moveHistory = [];
 let isMyTurn = false;
 let gameStarted = false;
 let gameEnded = false;
+
+// Player-vs-AI state
+let aiMode = false;
+let aiWorker = null;
+let aiThinking = false;
+let aiSnapshotBoard = null;
+let aiHumanStart = null;
 
 // Animation and highlight state
 let lastMove = null; // {from: {row,col}, to: {row,col}}
@@ -589,14 +524,13 @@ function renderBoard() {
 // --- Auto double-jump logic with animation and server sync ---
 function performMoveWithAnimation(from, to, move, callback) {
   animateMove(from, to, () => {
-    doMove(from, to, move);
+    const becameKing = doMove(from, to, move);
     renderBoard();
     highlightLastMove();
     setTimeout(() => {
       const piece = board[to.row][to.col];
-      if (move && move.jump && piece) {
-        // Send this jump to server only if not in AI mode
-        if (!isAIMode) {
+      if (move && move.jump && piece && !becameKing) {
+        if (!aiMode) {
           sendMoveToServer(from, to, move);
         }
         const jumps = getValidMoves(to.row, to.col, true);
@@ -612,8 +546,7 @@ function performMoveWithAnimation(from, to, move, callback) {
           return;
         }
       } else {
-        // If not a jump, send the move to server only if not in AI mode
-        if (!isAIMode) {
+        if (!aiMode) {
           sendMoveToServer(from, to, move);
         }
       }
@@ -628,13 +561,18 @@ function doMove(from, to, move) {
   board[to.row][to.col] = piece;
   board[from.row][from.col] = null;
   // King me
+  let becameKing = false;
   if ((piece.color === 'red' && to.row === 0) || (piece.color === 'black' && to.row === boardSize - 1)) {
-    piece.king = true;
+    if (!piece.king) {
+      piece.king = true;
+      becameKing = true;
+    }
   }
   // Remove jumped piece
   if (move && move.jump && move.jumped) {
     board[move.jumped.row][move.jumped.col] = null;
   }
+  return becameKing;
 }
 
 // Get valid moves for a piece
@@ -668,6 +606,218 @@ function hasAnyJumps(color) {
   return false;
 }
 
+// --- Player vs AI helpers ---
+function cloneBoardForWorker() {
+  return board.map((row) => row.map((cell) => cell ? { color: cell.color, king: !!cell.king } : null));
+}
+
+function performAiHumanStep(from, to, move) {
+  animateMove(from, to, () => {
+    const becameKing = doMove(from, to, move);
+    renderBoard();
+    highlightLastMove();
+    setTimeout(() => {
+      const piece = board[to.row][to.col];
+      if (move && move.jump && piece && !becameKing) {
+        const jumps = getValidMoves(to.row, to.col, true);
+        if (jumps.length > 0) {
+          selected = { row: to.row, col: to.col };
+          validMoves = jumps;
+          lastMove = { from: { ...from }, to: { ...to } };
+          renderBoard();
+          highlightLastMove();
+          return;
+        }
+      }
+      finishAiHumanTurn(to);
+    }, 100);
+  });
+}
+
+function finishAiHumanTurn(finalTo) {
+  const start = aiHumanStart || finalTo;
+  moveHistory.push(`Red: (${start.row},${start.col}) → (${finalTo.row},${finalTo.col})`);
+  aiHumanStart = null;
+  selected = null;
+  validMoves = [];
+  currentPlayer = 'black';
+  isMyTurn = false;
+  lastMove = { from: { ...start }, to: { ...finalTo } };
+  renderBoard();
+  highlightLastMove();
+  renderMoveHistory();
+  updateStatus();
+  requestAiMove();
+}
+
+function startAiMode() {
+  console.log('[game.js] Starting player vs AI mode');
+  aiMode = true;
+  myColor = 'red';
+  myRole = 'You vs AI';
+  currentPlayer = 'red';
+  gameStarted = true;
+  gameEnded = false;
+  aiThinking = false;
+  aiSnapshotBoard = null;
+  aiHumanStart = null;
+  moveHistory = [];
+
+  if (channel && typeof channel.unsubscribe === 'function') {
+    try { channel.unsubscribe(); } catch (err) { console.warn('[game.js] channel unsubscribe failed', err); }
+    channel = null;
+  }
+  currentRoom = null;
+
+  initBoard();
+  currentPlayer = 'red';
+  isMyTurn = true;
+  selected = null;
+  validMoves = [];
+  initAiWorker();
+  updateStatus();
+}
+
+function initAiWorker() {
+  if (aiWorker) return;
+  aiWorker = new Worker('js/engine/worker.mjs', { type: 'module' });
+  aiWorker.onmessage = handleAiWorkerMessage;
+  aiWorker.onerror = (event) => {
+    console.error('[game.js] AI worker error', event);
+    aiThinking = false;
+    statusDiv.textContent = 'AI engine error. Please refresh and try again.';
+  };
+}
+
+function requestAiMove() {
+  if (!aiMode || gameEnded || aiThinking) return;
+  if (!aiWorker) initAiWorker();
+  aiThinking = true;
+  statusDiv.textContent = 'AI is thinking...';
+  aiWorker.postMessage({
+    type: 'aiTurn',
+    board: cloneBoardForWorker(),
+    turn: currentPlayer,
+    timeMs: 900
+  });
+}
+
+function engineIndexToRc(index) {
+  return { row: index >> 3, col: index & 7 };
+}
+
+function performEngineMove(engineMove, callback) {
+  const steps = engineMove.steps.map((step) => ({
+    from: engineIndexToRc(step.from),
+    to: engineIndexToRc(step.to),
+    jump: step.jumped != null,
+    jumped: step.jumped == null ? null : engineIndexToRc(step.jumped)
+  }));
+
+  let stepIndex = 0;
+  const runStep = () => {
+    if (stepIndex >= steps.length) {
+      finishEngineMove(engineMove, callback);
+      return;
+    }
+    const step = steps[stepIndex++];
+    lastMove = { from: { ...step.from }, to: { ...step.to } };
+    animateMove(step.from, step.to, () => {
+      const piece = board[step.from.row][step.from.col];
+      board[step.to.row][step.to.col] = piece;
+      board[step.from.row][step.from.col] = null;
+      if (step.jumped) {
+        board[step.jumped.row][step.jumped.col] = null;
+      }
+      renderBoard();
+      highlightLastMove();
+      setTimeout(runStep, 100);
+    });
+  };
+  runStep();
+}
+
+function finishEngineMove(engineMove, callback) {
+  const to = engineIndexToRc(engineMove.to);
+  if (engineMove.promoted) {
+    const piece = board[to.row][to.col];
+    if (piece) piece.king = true;
+  }
+  if (aiSnapshotBoard) {
+    board = aiSnapshotBoard;
+    aiSnapshotBoard = null;
+  }
+  moveHistory.push(`Black: (${engineIndexToRc(engineMove.from).row},${engineIndexToRc(engineMove.from).col}) → (${to.row},${to.col})`);
+  currentPlayer = 'red';
+  isMyTurn = !gameEnded;
+  selected = null;
+  validMoves = [];
+  renderBoard();
+  renderMoveHistory();
+  highlightLastMove();
+  updateStatus();
+  callback && callback();
+}
+
+function handleAiGameResult(result) {
+  if (!result || result.result === 'ongoing') return false;
+  if (result.result === 'draw') {
+    showEndGameScreen('Draw!', countPieces('red') + countPieces('black'));
+    return true;
+  }
+  const winner = result.winner === 1 ? 'red' : 'black';
+  const message = winner === 'red' ? 'You win!' : 'AI wins!';
+  showEndGameScreen(message, countPieces(winner));
+  return true;
+}
+
+function handleAiWorkerMessage(event) {
+  const message = event.data || {};
+  console.log('[game.js] AI worker message:', message.type, message.best || '');
+
+  if (message.type === 'error') {
+    aiThinking = false;
+    statusDiv.textContent = message.message || 'AI engine error';
+    return;
+  }
+
+  if (message.type !== 'bestMove') return;
+
+  aiThinking = false;
+  aiSnapshotBoard = message.board || null;
+  const result = message.gameResult || (message.best && message.best.gameResult);
+
+  if (handleAiGameResult(result)) {
+    if (aiSnapshotBoard) {
+      board = aiSnapshotBoard;
+      aiSnapshotBoard = null;
+      renderBoard();
+      renderMoveHistory();
+    }
+    isMyTurn = false;
+    updateStatus();
+    return;
+  }
+
+  if (!message.move) {
+    statusDiv.textContent = 'AI has no move.';
+    isMyTurn = true;
+    updateStatus();
+    return;
+  }
+
+  performEngineMove(message.move, () => {
+    const finalResult = message.gameResult;
+    if (handleAiGameResult(finalResult)) {
+      isMyTurn = false;
+      updateStatus();
+      return;
+    }
+    isMyTurn = true;
+    updateStatus();
+  });
+}
+
 // Handle square click
 function onSquareClick(e) {
   if (!isMyTurn || !gameStarted || gameEnded) return;
@@ -690,24 +840,23 @@ function onSquareClick(e) {
   if (selected && validMoves.some(m => m.row === row && m.col === col)) {
     const move = validMoves.find(m => m.row === row && m.col === col);
     console.log('[game.js] Moving to valid square:', move);
-    isMyTurn = false;
-    lastMove = { from: { ...selected }, to: { row, col } };
-    performMoveWithAnimation(selected, { row, col }, move, () => {
-      // Switch turns
-      currentPlayer = currentPlayer === 'red' ? 'black' : 'red';
-      renderBoard();
-      highlightLastMove();
-      updateStatus();
-      checkGameOver();
 
-      // If in AI mode, trigger AI move after player
-      if (isAIMode && !gameEnded) {
-        updateEvalBar();
-        setTimeout(() => {
-          makeAIMove();
-        }, 1000);
-      }
-    });
+    if (aiMode) {
+      if (!aiHumanStart) aiHumanStart = { ...selected };
+      lastMove = { from: { ...selected }, to: { row, col } };
+      performAiHumanStep({ ...selected }, { row, col }, move);
+    } else {
+      isMyTurn = false;
+      lastMove = { from: { ...selected }, to: { row, col } };
+      performMoveWithAnimation(selected, { row, col }, move, () => {
+        // Switch turns
+        currentPlayer = currentPlayer === 'red' ? 'black' : 'red';
+        renderBoard();
+        highlightLastMove();
+        updateStatus();
+        checkGameOver();
+      });
+    }
     selected = null;
     validMoves = [];
     return;
@@ -723,32 +872,6 @@ function onSquareClick(e) {
 function sendMoveToServer(from, to, move) {
   console.log('[game.js] Sending move to server:', { from, to, move });
 
-  // In AI mode, apply move locally immediately (no server sync)
-  if (isAIMode) {
-    const piece = board[from.row][from.col];
-    board[to.row][to.col] = piece;
-    board[from.row][from.col] = null;
-    let becameKing = false;
-    if ((piece.color === 'red' && to.row === 0) || (piece.color === 'black' && to.row === 7)) {
-      if (!piece.king) {
-        piece.king = true;
-        becameKing = true;
-      }
-    }
-    if (move.jump) {
-      const { row: jr, col: jc } = move.jumped;
-      board[jr][jc] = null;
-    }
-    moveHistory.push(
-      `${capitalize(currentPlayer)}: (${from.row},${from.col}) → (${to.row},${to.col})${move.jump ? ' (jump)' : ''}${becameKing ? ' (king)' : ''}`
-    );
-    currentPlayer = currentPlayer === 'red' ? 'black' : 'red';
-    isMyTurn = false;
-    updateStatus();
-    return;
-  }
-
-  // In multiplayer mode, send to server - server is source of truth
   const lastMove = { from, to };
 
   // Convert move to server format
@@ -823,34 +946,18 @@ function countPieces(color) {
 
 function showEndGameScreen(message, points) {
   gameEnded = true;
-  const buttonHtml = isAIMode
-    ? `<button id="play-again-btn" style="margin-top:18px;padding:10px 28px;font-size:1em;background:#2e7a3c;color:#fff;border:none;border-radius:8px;cursor:pointer;margin-right:10px;">Play Again</button>
-       <button id="leave-btn-final" style="margin-top:18px;padding:10px 28px;font-size:1em;background:#7a5c2e;color:#fff;border:none;border-radius:8px;cursor:pointer;">New Game</button>`
-    : `<button id="leave-btn-final" style="margin-top:18px;padding:10px 28px;font-size:1em;background:#7a5c2e;color:#fff;border:none;border-radius:8px;cursor:pointer;">New Game</button>`;
 
   statusDiv.innerHTML = `
     <div style="font-size:1.5em;color:#ffd700;margin:18px 0 10px 0;">${message}</div>
     <div style="font-size:1.1em;color:#fff;">Your points: <b>${points}</b></div>
-    ${buttonHtml}
+    <button id="leave-btn-final" style="margin-top:18px;padding:10px 28px;font-size:1em;background:#7a5c2e;color:#fff;border:none;border-radius:8px;cursor:pointer;">New Game</button>
   `;
 
   const leaveBtnFinal = document.getElementById('leave-btn-final');
   if (leaveBtnFinal) {
     leaveBtnFinal.onclick = () => {
-      isAIMode = false;
-      if (evalSidebar) evalSidebar.style.display = 'none';
       window.location.href = '/';
     };
-  }
-
-  if (isAIMode) {
-    const playAgainBtn = document.getElementById('play-again-btn');
-    if (playAgainBtn) {
-      playAgainBtn.onclick = () => {
-        gameEnded = false;
-        startAIMode();
-      };
-    }
   }
 
   console.log('[game.js] showEndGameScreen:', message, points);
@@ -892,22 +999,12 @@ function updateStatus() {
     console.log('[game.js] Status: Share URL with opponent');
     return;
   }
-  if (isAIMode) {
-    if (currentPlayer === myColor) {
-      statusDiv.textContent = `Your turn (${myColor})`;
-      console.log('[game.js] Status: Your turn', myColor);
-    } else {
-      statusDiv.textContent = `AI's turn (${aiColor})`;
-      console.log('[game.js] Status: AI\'s turn', aiColor);
-    }
+  if (isMyTurn) {
+    statusDiv.textContent = `Your turn (${myColor})`;
+    console.log('[game.js] Status: Your turn', myColor);
   } else {
-    if (isMyTurn) {
-      statusDiv.textContent = `Your turn (${myColor})`;
-      console.log('[game.js] Status: Your turn', myColor);
-    } else {
-      statusDiv.textContent = `Opponent's turn (${currentPlayer})`;
-      console.log('[game.js] Status: Opponent\'s turn', currentPlayer);
-    }
+    statusDiv.textContent = `Opponent's turn (${currentPlayer})`;
+    console.log('[game.js] Status: Opponent\'s turn', currentPlayer);
   }
 }
 
@@ -998,567 +1095,6 @@ if (!startBoard) {
 // Initialize Pusher room on page load
 if (!startBoard) {
   initializeRoom();
-}
-
-// Listen for WASM ready event
-window.addEventListener('wasm-ready', () => {
-  console.log('[game.js] WASM ready event received');
-  if (!nnueLoaded) {
-    initNNUE();
-  }
-});
-
-// --- STRONG MINIMAX AI ---
-const AI_DEPTH = 6;
-
-// Clone board for simulation
-function cloneBoard(board) {
-  return board.map(row => row.map(cell => cell ? { ...cell } : null));
-}
-
-// Check if a piece is under attack
-function isPieceUnderAttack(board, row, col, piece) {
-  const opponent = piece.color === 'red' ? 'black' : 'red';
-  
-  for (let r = 0; r < boardSize; r++) {
-    for (let c = 0; c < boardSize; c++) {
-      const enemy = board[r][c];
-      if (enemy && enemy.color === opponent) {
-        const moves = getValidMovesForPiece(board, r, c, enemy);
-        for (const move of moves) {
-          if (move.jump && move.row === row && move.col === col) {
-            return true;
-          }
-        }
-      }
-    }
-  }
-  return false;
-}
-
-// Count pieces that can be captured
-function countCapturablePieces(board, color) {
-  let count = 0;
-  for (let r = 0; r < boardSize; r++) {
-    for (let c = 0; c < boardSize; c++) {
-      const piece = board[r][c];
-      if (piece && piece.color === color && isPieceUnderAttack(board, r, c, piece)) {
-        count++;
-      }
-    }
-  }
-  return count;
-}
-
-// Evaluation function with strict safety checks
-function evaluateBoard(board, color) {
-  let score = 0;
-  const opponent = color === 'red' ? 'black' : 'red';
-
-  // Count pieces first
-  let myPieces = 0, myKings = 0, opponentPieces = 0, opponentKings = 0;
-
-  for (let r = 0; r < boardSize; r++) {
-    for (let c = 0; c < boardSize; c++) {
-      const piece = board[r][c];
-      if (!piece) continue;
-
-      if (piece.color === color) {
-        myPieces++;
-        if (piece.king) myKings++;
-      } else {
-        opponentPieces++;
-        if (piece.king) opponentKings++;
-      }
-    }
-  }
-
-  // Material balance - this is the most important
-  const myMaterial = myPieces + myKings * 5; // Kings worth 5 regular pieces
-  const opponentMaterial = opponentPieces + opponentKings * 5;
-  score += (myMaterial - opponentMaterial) * 200;
-
-  // Now evaluate positions for remaining pieces
-  for (let r = 0; r < boardSize; r++) {
-    for (let c = 0; c < boardSize; c++) {
-      const piece = board[r][c];
-      if (!piece) continue;
-
-      let pieceValue = 0;
-
-      // Position bonuses (much smaller compared to material)
-      if (piece.color === 'red') {
-        pieceValue += (7 - r) * 2; // Advance bonus
-        if (c >= 2 && c <= 5) pieceValue += 3; // Center control
-        if (c === 0 || c === 7) pieceValue -= 5; // Edge penalty
-        if (r <= 2) pieceValue += 5; // Near promotion
-      } else {
-        pieceValue += r * 2; // Advance bonus
-        if (c >= 2 && c <= 5) pieceValue += 3; // Center control
-        if (c === 0 || c === 7) pieceValue -= 5; // Edge penalty
-        if (r >= 5) pieceValue += 5; // Near promotion
-      }
-
-      // HYPER-DEFENSIVE: ENORMOUS penalty for hanging pieces
-      if (isPieceUnderAttack(board, r, c, piece)) {
-        if (piece.color === color) {
-          // Our piece under attack - MASSIVE penalty
-          // Make it so bad that the AI will do almost anything to avoid it
-          pieceValue -= piece.king ? 1000 : 500;
-        } else {
-          // Opponent piece under attack - small bonus
-          pieceValue += piece.king ? 100 : 50;
-        }
-      }
-
-      if (piece.color === color) {
-        score += pieceValue;
-      } else {
-        score -= pieceValue;
-      }
-    }
-  }
-
-  // Mobility (smaller factor)
-  const myMoves = getAllMoves(board, color).length;
-  const opponentMoves = getAllMoves(board, opponent).length;
-  score += (myMoves - opponentMoves) * 3;
-
-  return score;
-}
-
-// Get all moves for a color
-function getAllMoves(board, color) {
-  let moves = [];
-  let hasJumps = false;
-
-  for (let r = 0; r < boardSize; r++) {
-    for (let c = 0; c < boardSize; c++) {
-      const piece = board[r][c];
-      if (piece && piece.color === color) {
-        const pieceMoves = getValidMovesForPiece(board, r, c, piece);
-        for (const move of pieceMoves) {
-          if (move.jump) hasJumps = true;
-          moves.push({
-            from: { row: r, col: c },
-            to: { row: move.row, col: move.col },
-            jump: move.jump,
-            jumped: move.jumped
-          });
-        }
-      }
-    }
-  }
-
-  // Mandatory jumps
-  if (hasJumps) {
-    moves = moves.filter(m => m.jump);
-  }
-
-  // Sort moves: prioritize smart jumps, then center squares, then advances
-  moves.sort((a, b) => {
-    // If both are jumps, use SEE to order them
-    if (a.jump && b.jump) {
-      const seeA = see(board, a, color);
-      const seeB = see(board, b, color);
-      return seeB - seeA; // Prefer jumps with better SEE score
-    }
-
-    // Jumps first
-    if (a.jump && !b.jump) return -1;
-    if (!a.jump && b.jump) return 1;
-
-    // Prefer center squares
-    const aCenter = a.to.col >= 2 && a.to.col <= 5 ? 1 : 0;
-    const bCenter = b.to.col >= 2 && b.to.col <= 5 ? 1 : 0;
-    if (aCenter !== bCenter) return bCenter - aCenter;
-
-    // Prefer advances toward promotion
-    const pieceColor = board[a.from.row][a.from.col].color;
-    const aAdvance = pieceColor === 'red' ? (7 - a.to.row) : a.to.row;
-    const bAdvance = pieceColor === 'red' ? (7 - b.to.row) : b.to.row;
-    return bAdvance - aAdvance;
-  });
-
-  return moves;
-}
-
-// Get valid moves for a specific piece
-function getValidMovesForPiece(board, row, col, piece) {
-  const directions = [];
-  if (piece.color === 'red' || piece.king) directions.push([-1, -1], [-1, 1]);
-  if (piece.color === 'black' || piece.king) directions.push([1, -1], [1, 1]);
-  
-  let moves = [];
-  for (const [dr, dc] of directions) {
-    const r1 = row + dr, c1 = col + dc;
-    const r2 = row + dr * 2, c2 = col + dc * 2;
-    
-    // Regular move
-    if (r1 >= 0 && r1 < boardSize && c1 >= 0 && c1 < boardSize && !board[r1][c1]) {
-      moves.push({ row: r1, col: c1, jump: false });
-    }
-    
-    // Jump
-    if (r2 >= 0 && r2 < boardSize && c2 >= 0 && c2 < boardSize && 
-        board[r1][c1] && board[r1][c1].color !== piece.color && !board[r2][c2]) {
-      moves.push({ row: r2, col: c2, jump: true, jumped: { row: r1, col: c1 } });
-    }
-  }
-  
-  return moves;
-}
-
-// Apply move to board
-function applyMoveToBoard(board, move) {
-  const newBoard = cloneBoard(board);
-  const piece = newBoard[move.from.row][move.from.col];
-  newBoard[move.to.row][move.to.col] = piece;
-  newBoard[move.from.row][move.from.col] = null;
-
-  // Handle promotion
-  if ((piece.color === 'red' && move.to.row === 0) || (piece.color === 'black' && move.to.row === 7)) {
-    piece.king = true;
-  }
-
-  // Handle jump
-  if (move.jump && move.jumped) {
-    newBoard[move.jumped.row][move.jumped.col] = null;
-  }
-
-  return newBoard;
-}
-
-// Quiescence search - extends search when captures are available
-function quiescence(board, alpha, beta, maximizing, color, depth = 4) {
-  const opponent = color === 'red' ? 'black' : 'red';
-
-  // Stand-pat evaluation
-  const standPat = evaluateBoard(board, color);
-  if (maximizing) {
-    if (standPat >= beta) return beta;
-    alpha = Math.max(alpha, standPat);
-  } else {
-    if (standPat <= alpha) return alpha;
-    beta = Math.min(beta, standPat);
-  }
-
-  // Only search captures in quiescence
-  const moves = getAllMoves(board, maximizing ? color : opponent).filter(m => m.jump);
-
-  if (moves.length === 0 || depth === 0) {
-    return standPat;
-  }
-
-  if (maximizing) {
-    let maxEval = standPat;
-    for (const move of moves) {
-      const newBoard = applyMoveToBoard(board, move);
-      const eval = quiescence(newBoard, alpha, beta, false, color, depth - 1);
-      maxEval = Math.max(maxEval, eval);
-      alpha = Math.max(alpha, eval);
-      if (beta <= alpha) break;
-    }
-    return maxEval;
-  } else {
-    let minEval = standPat;
-    for (const move of moves) {
-      const newBoard = applyMoveToBoard(board, move);
-      const eval = quiescence(newBoard, alpha, beta, true, color, depth - 1);
-      minEval = Math.min(minEval, eval);
-      beta = Math.min(beta, eval);
-      if (beta <= alpha) break;
-    }
-    return minEval;
-  }
-}
-
-// Minimax with alpha-beta pruning and quiescence
-function minimax(board, depth, alpha, beta, maximizing, color) {
-  const opponent = color === 'red' ? 'black' : 'red';
-
-  if (depth === 0) {
-    // Use quiescence search at leaf nodes to resolve capture sequences
-    return quiescence(board, alpha, beta, maximizing, color);
-  }
-
-  const moves = getAllMoves(board, maximizing ? color : opponent);
-
-  if (moves.length === 0) {
-    return maximizing ? -10000 : 10000;
-  }
-
-  if (maximizing) {
-    let maxEval = -Infinity;
-    for (const move of moves) {
-      const newBoard = applyMoveToBoard(board, move);
-      const eval = minimax(newBoard, depth - 1, alpha, beta, false, color);
-      maxEval = Math.max(maxEval, eval);
-      alpha = Math.max(alpha, eval);
-      if (beta <= alpha) break;
-    }
-    return maxEval;
-  } else {
-    let minEval = Infinity;
-    for (const move of moves) {
-      const newBoard = applyMoveToBoard(board, move);
-      const eval = minimax(newBoard, depth - 1, alpha, beta, true, color);
-      minEval = Math.min(minEval, eval);
-      beta = Math.min(beta, eval);
-      if (beta <= alpha) break;
-    }
-    return minEval;
-  }
-}
-
-// Static Exchange Evaluation - evaluate if a capture is good
-function see(board, move, color) {
-  if (!move.jump) return 0;
-
-  const opponent = color === 'red' ? 'black' : 'red';
-  const capturedPiece = board[move.jumped.row][move.jumped.col];
-  if (!capturedPiece) return 0;
-
-  // Value of captured piece
-  const capturedValue = capturedPiece.king ? 1200 : 100;
-
-  // Simulate the capture
-  const newBoard = applyMoveToBoard(board, move);
-
-  // Check if we can be recaptured
-  const opponentMoves = getAllMoves(newBoard, opponent).filter(m => m.jump);
-  let recaptureLoss = 0;
-
-  for (const recapture of opponentMoves) {
-    if (recapture.jumped.row === move.to.row && recapture.jumped.col === move.to.col) {
-      const ourPiece = newBoard[move.to.row][move.to.col];
-      const ourValue = ourPiece.king ? 1200 : 100;
-      recaptureLoss = Math.max(recaptureLoss, ourValue);
-      break;
-    }
-  }
-
-  // Even if the trade is equal, we might want to capture to control the center
-  // Add a small bonus for captures
-  return capturedValue - recaptureLoss + 10;
-}
-
-// Get best move for AI with safety pruning
-function getBestAIMove(board, color) {
-  const moves = getAllMoves(board, color);
-  if (moves.length === 0) return null;
-  if (moves.length === 1) return moves[0];
-
-  const opponent = color === 'red' ? 'black' : 'red';
-
-  // Safety check: don't make a move that gives the opponent a jump
-  const safeMoves = moves.filter(move => {
-    // Simulate the move
-    const newBoard = applyMoveToBoard(board, move);
-
-    // Check if opponent has any jumps available after this move
-    const opponentMoves = getAllMoves(newBoard, opponent);
-    const opponentHasJumps = opponentMoves.some(m => m.jump);
-
-    // If opponent has jumps and this wasn't a mandatory jump, reject
-    if (opponentHasJumps && !move.jump) {
-      return false; // Don't give opponent a free jump
-    }
-
-    // Also check if the piece we just moved is under attack
-    const movedPiece = newBoard[move.to.row][move.to.col];
-    if (movedPiece && isPieceUnderAttack(newBoard, move.to.row, move.to.col, movedPiece)) {
-      // We can be captured after this move
-      // Only allow if it's a jump that gains material
-      if (move.jump) {
-        const capturedPiece = board[move.jumped.row][move.jumped.col];
-        const capturedValue = capturedPiece.king ? 3 : 1;
-        const ourValue = movedPiece.king ? 3 : 1;
-        // Only allow if we clearly win the trade
-        return capturedValue > ourValue;
-      }
-      return false; // Don't move to a square where we'll be captured
-    }
-
-    return true;
-  });
-
-  // If all moves are unsafe, use the original moves as fallback
-  const movesToSearch = safeMoves.length > 0 ? safeMoves : moves;
-
-  let bestMove = null;
-  let bestScore = -Infinity;
-
-  for (const move of movesToSearch) {
-    const newBoard = applyMoveToBoard(board, move);
-    const score = minimax(newBoard, AI_DEPTH - 1, -Infinity, Infinity, false, color);
-    if (score > bestScore) {
-      bestScore = score;
-      bestMove = move;
-    }
-  }
-
-  return bestMove || moves[0];
-}
-
-// Main AI move function
-function makeAIMove() {
-  if (!isAIMode || gameEnded || currentPlayer !== aiColor) {
-    console.log('[game.js] AI move check failed:', { isAIMode, gameEnded, currentPlayer, aiColor });
-    return;
-  }
-
-  // Use NNUE if available, otherwise fallback to minimax
-  if (nnueLoaded && nnueApi) {
-    makeNNUEAIMove();
-  } else {
-    makeMinimaxAIMove();
-  }
-}
-
-// Minimax AI move (fallback)
-function makeMinimaxAIMove() {
-  console.log('[game.js] AI making move with minimax depth', AI_DEPTH);
-
-  // Debug: check what moves are available
-  const availableMoves = getAllMoves(board, aiColor);
-  console.log('[game.js] Available moves for AI:', availableMoves.length, availableMoves);
-
-  const aiMove = getBestAIMove(board, aiColor);
-
-  if (!aiMove) {
-    console.log('[game.js] AI has no moves');
-    checkGameOver();
-    return;
-  }
-
-  console.log('[game.js] AI selected move:', aiMove);
-
-  // Execute the move with animation - use AI-specific handler for multi-jumps
-  executeAIMoveWithAnimation(aiMove);
-}
-
-// NNUE AI move
-async function makeNNUEAIMove() {
-  console.log('[game.js] AI making move with NNUE (max think time:', AI_THINK_TIME, 'ms)');
-
-  statusDiv.textContent = "AI thinking...";
-
-  // For simplicity, use minimax AI for now
-  // NNUE integration requires complex board state synchronization
-  // that's difficult without a setBoard function
-  makeMinimaxAIMove();
-}
-
-// Minimax AI move (fallback)
-function makeMinimaxAIMove() {
-  console.log('[game.js] AI making move with minimax depth', AI_DEPTH);
-
-  const aiMove = getBestAIMove(board, aiColor);
-
-  if (!aiMove) {
-    console.log('[game.js] AI has no moves');
-    checkGameOver();
-    return;
-  }
-
-  console.log('[game.js] AI selected move:', aiMove);
-
-  // Execute the move with animation - use AI-specific handler for multi-jumps
-  executeAIMoveWithAnimation(aiMove);
-}
-
-// Execute AI move with proper multi-jump animation handling
-function executeAIMoveWithAnimation(aiMove) {
-  const from = aiMove.from;
-  const to = aiMove.to;
-  const moveObj = {
-    jump: aiMove.jump,
-    jumped: aiMove.jumped
-  };
-
-  lastMove = { from, to };
-
-  // For AI, we need to handle the complete move sequence including multi-jumps
-  performAIMoveSequence(from, to, moveObj, () => {
-    // Switch turns
-    currentPlayer = currentPlayer === 'red' ? 'black' : 'red';
-    isMyTurn = true;
-
-    renderBoard();
-    highlightLastMove();
-    updateStatus();
-    checkGameOver();
-  });
-}
-
-// Sync local board to NNUE engine
-function syncBoardToNNUE() {
-  if (!nnueLoaded || !nnueApi) return;
-
-  // Reset engine with current human side
-  // Map: red -> Light (1), black -> Dark (0)
-  const humanSide = myColor === 'red' ? 1 : 0;
-  nnueApi.resetGame(humanSide);
-
-  // Since we can't easily sync arbitrary board states to NNUE,
-  // we'll reset to initial position. For a real implementation,
-  // we'd need to replay all moves from the start.
-  // For now, NNUE AI will start from a fresh position when called.
-  // This is acceptable for AI mode since we always start fresh.
-}
-
-// Sync board from NNUE engine
-function syncBoardFromNNUE() {
-  if (!nnueLoaded || !nnueApi) return;
-
-  // Read board state from NNUE and update local board
-  // NNUE uses 0-63 indices, 1=dark pawn, 2=dark king, 3=light pawn, 4=light king
-  for (let i = 0; i < 64; i++) {
-    const row = Math.floor(i / 8);
-    const col = i % 8;
-    const piece = nnueApi.getPieceAt(i);
-
-    if (piece === 0) {
-      board[row][col] = null;
-    } else if (piece === 1) {
-      board[row][col] = { color: 'black', king: false };
-    } else if (piece === 2) {
-      board[row][col] = { color: 'black', king: true };
-    } else if (piece === 3) {
-      board[row][col] = { color: 'red', king: false };
-    } else if (piece === 4) {
-      board[row][col] = { color: 'red', king: true };
-    }
-  }
-}
-
-// Perform AI move sequence with multi-jump support
-function performAIMoveSequence(from, to, move, callback) {
-  animateMove(from, to, () => {
-    doMove(from, to, move);
-    renderBoard();
-    highlightLastMove();
-    setTimeout(() => {
-      const piece = board[to.row][to.col];
-      if (move && move.jump && piece) {
-        // Check for additional jumps (multi-jump)
-        const jumps = getValidMoves(to.row, to.col, true);
-        if (jumps.length > 0) {
-          const nextJump = jumps[0];
-          lastMove = { from: { ...to }, to: { row: nextJump.row, col: nextJump.col } };
-          performAIMoveSequence(
-            { row: to.row, col: to.col },
-            { row: nextJump.row, col: nextJump.col },
-            nextJump,
-            callback
-          );
-          return;
-        }
-      }
-      callback && callback();
-    }, 100);
-  });
 }
 
 // --- Video Chat Functionality (PeerJS) ---
