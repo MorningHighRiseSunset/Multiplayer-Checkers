@@ -15,30 +15,32 @@ let channel = null;
 console.log('[game.js] Loaded. roomCode:', roomCode);
 
 // --- Join URL and game mode controls ---
-const joinUrlDiv = document.getElementById('join-url');
-const copyUrlBtn = document.getElementById('copy-url-btn');
+const joinUrlDivs = document.querySelectorAll('#join-url');
+const copyUrlBtns = document.querySelectorAll('#copy-url-btn');
 
-// Display the join URL
-if (joinUrlDiv) {
-  const joinUrl = window.location.href;
-  joinUrlDiv.textContent = joinUrl;
+function setJoinUrlDisplay(url) {
+  joinUrlDivs.forEach((div) => {
+    div.textContent = url;
+  });
 }
 
-// Copy URL button
-if (copyUrlBtn) {
-  copyUrlBtn.onclick = () => {
-    const joinUrl = window.location.href;
-    navigator.clipboard.writeText(joinUrl).then(() => {
-      copyUrlBtn.textContent = 'Copied!';
+// Display the join URL
+setJoinUrlDisplay(window.location.href);
+
+// Copy URL buttons
+copyUrlBtns.forEach((button) => {
+  button.onclick = () => {
+    navigator.clipboard.writeText(window.location.href).then(() => {
+      copyUrlBtns.forEach((btn) => { btn.textContent = 'Copied!'; });
       setTimeout(() => {
-        copyUrlBtn.textContent = 'Copy URL';
+        copyUrlBtns.forEach((btn) => { btn.textContent = 'Copy URL'; });
       }, 2000);
     }).catch(err => {
       console.error('Failed to copy URL:', err);
       alert('Failed to copy URL');
     });
   };
-}
+});
 
 // Play vs AI controls
 const playAiButtons = document.querySelectorAll('#play-ai-btn');
@@ -103,9 +105,7 @@ function initializeRoom() {
     window.history.replaceState({}, '', url);
 
     // Update join URL display
-    if (joinUrlDiv) {
-      joinUrlDiv.textContent = url.href;
-    }
+    setJoinUrlDisplay(url.href);
   }
 
   // Only subscribe if not already subscribed
@@ -1146,10 +1146,7 @@ async function startVideoChat() {
       window.history.replaceState({}, '', currentUrl);
       
       // Update join URL display
-      const joinUrlDiv = document.getElementById('join-url');
-      if (joinUrlDiv) {
-        joinUrlDiv.textContent = currentUrl.href;
-      }
+      setJoinUrlDisplay(currentUrl.href);
       
       // Show control buttons
       startVideoBtn.style.display = 'none';
