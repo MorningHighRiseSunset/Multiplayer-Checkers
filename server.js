@@ -7,8 +7,18 @@ const app = express();
 const server = createServer(app);
 
 // Add CORS middleware
+const allowedOrigins = [
+  'https://multiplayer-checkers-five.vercel.app',
+  'https://multiplayer-chess-tan.vercel.app',
+  'http://localhost:3000',
+  'http://localhost:5000',
+  'http://127.0.0.1:5500'
+];
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', 'https://multiplayer-checkers-five.vercel.app');
+  const origin = req.headers.origin;
+  if (allowedOrigins.includes(origin)) {
+    res.header('Access-Control-Allow-Origin', origin);
+  }
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.header('Access-Control-Allow-Credentials', 'true');
@@ -22,7 +32,7 @@ app.use((req, res, next) => {
 
 const io = new Server(server, {
   cors: { 
-    origin: ["https://multiplayer-checkers-five.vercel.app", "http://localhost:3000", "http://localhost:5000", "http://127.0.0.1:5500"],
+    origin: allowedOrigins,
     methods: ["GET", "POST"],
     credentials: true
   }
